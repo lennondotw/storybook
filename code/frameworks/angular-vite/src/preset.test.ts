@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { vol } from 'memfs';
 import { normalizePath } from 'vite';
 
-import { angularOptionsPlugin } from './preset.ts';
+import { runCompodoc } from './builders/utils/run-compodoc.ts';
+import { angularOptionsPlugin, viteFinal } from './preset.ts';
 import type { StandaloneOptions } from './builders/utils/standalone-options.ts';
 
 // The plugin's `config` hook looks up the preview file on disk before reading
@@ -13,6 +16,25 @@ vi.mock(import('storybook/internal/common'), async (importOriginal) => ({
   ...(await importOriginal()),
   findConfigFile: () => undefined,
 }));
+vi.mock('node:fs', { spy: true });
+vi.mock('./builders/utils/run-compodoc.ts', () => ({ runCompodoc: vi.fn() }));
+// `viteFinal` merges its own config and injects the Angular plugin; neither is what these tests are
+// about, and loading the real ones drags a full Angular toolchain into the run.
+vi.mock('vite', () => ({
+  mergeConfig: (config: object, extra: object) => ({ ...config, ...extra }),
+  normalizePath: (path: string) => path,
+}));
+vi.mock('@analogjs/vite-plugin-angular', () => ({ default: (): unknown[] => [] }));
+
+beforeEach(async () => {
+  const memfs = await vi.importActual<typeof import('memfs')>('memfs');
+  vi.mocked(existsSync).mockImplementation(memfs.fs.existsSync as typeof existsSync);
+});
+
+afterEach(() => {
+  vol.reset();
+  vi.mocked(runCompodoc).mockClear();
+});
 
 const WORKSPACE_ROOT = '/workspace';
 
@@ -67,5 +89,46 @@ describe('angularOptionsPlugin style preprocessor paths', () => {
   it('returns nothing when no style preprocessor paths are configured', () => {
     expect(runConfig(undefined)).toBeUndefined();
     expect(runConfig({})).toBeUndefined();
+  });
+});
+
+describe('viteFinal Compodoc generation', () => {
+  const optionsWith = (frameworkOptions: Record<string, unknown>) =>
+    ({
+      configDir: '/workspace/.storybook',
+      angularBuilderContext: { workspaceRoot: WORKSPACE_ROOT },
+      presets: {
+        apply: async (key: string, fallback?: unknown) =>
+          key === 'framework' ? { options: frameworkOptions } : fallback,
+      },
+    }) as unknown as StandaloneOptions;
+
+  it('generates against the resolved workspace root and tsconfig', async () => {
+    await viteFinal({ root: WORKSPACE_ROOT }, optionsWith({}));
+
+    expect(runCompodoc).toHaveBeenCalledWith({
+      compodocArgs: ['-e', 'json', '-d', '.'],
+      tsconfig: resolve(WORKSPACE_ROOT, 'tsconfig.json'),
+      workspaceRoot: WORKSPACE_ROOT,
+    });
+  });
+
+  it('skips generation when documentation.json already sits in the configured `-d` directory', async () => {
+    // Reading honours `-d`, so probing the workspace root instead regenerates on every cold start
+    // for any project that redirects Compodoc's output.
+    vol.fromNestedJSON({ '/workspace/dist/docs/documentation.json': '{}' });
+
+    await viteFinal(
+      { root: WORKSPACE_ROOT },
+      optionsWith({ compodocArgs: ['-e', 'json', '-d', 'dist/docs'] })
+    );
+
+    expect(runCompodoc).not.toHaveBeenCalled();
+  });
+
+  it('generates nothing when the user opted out of Compodoc', async () => {
+    await viteFinal({ root: WORKSPACE_ROOT }, optionsWith({ compodoc: false }));
+
+    expect(runCompodoc).not.toHaveBeenCalled();
   });
 });

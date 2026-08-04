@@ -26,6 +26,8 @@ export const runCompodoc = async (opts: RunCompodocOptions): Promise<void> => {
   const finalCompodocArgs = [
     'compodoc',
     ...(hasTsConfigArg(compodocArgs) ? [] : ['-p', tsConfigPath]),
+    // Compodoc's own default output directory is not the workspace root, so an invocation that
+    // names none is pinned to the directory the docgen provider reads from.
     ...(hasOutputArg(compodocArgs) ? [] : ['-d', `${workspaceRoot || '.'}`]),
     ...compodocArgs,
   ];
